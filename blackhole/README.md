@@ -170,8 +170,16 @@ le dossier `build` et recompilez. Les shaders sont aussi copiés dans
 `F1` ou `Tab` l'affiche ou le cache. Il ne contient que l'essentiel :
 
 - **Pause / Reprendre**
-- **Vue** : distance, hauteur, orbite automatique, disque d'accrétion,
-  recentrer la vue
+- **Trou noir** : masse (3 à 50 masses solaires). Sa taille en découle :
+  rayon de l'horizon = 2,95 km par masse solaire. Le panneau affiche le
+  rayon de l'horizon, le diamètre de l'ombre et la dernière orbite stable.
+  La scène (caméra, disque) est mesurée en km : un trou noir plus lourd
+  paraît plus gros, avale le bord du disque et fait tourner son gaz plus
+  lentement.
+- **Disque d'accrétion** : afficher, bord intérieur (jamais sous la dernière
+  orbite stable), bord extérieur, température (rouge vers 2 000 K, blanc vers
+  6 500 K, bleu au-delà de 10 000 K)
+- **Vue** : distance (en km), hauteur, orbite automatique, recentrer la vue
 - **Qualité** : résolution automatique ou résolution fixe
 - en bas : FPS et taille de l'image calculée
 
@@ -191,7 +199,8 @@ le dossier `build` et recompilez. Les shaders sont aussi copiés dans
 | Quitter | Échap |
 
 Options en ligne de commande : `--fps N`, `--scale S`, `--sky N`,
-`--bench N`, `--screenshot image.ppm [--width W --height H] [--no-disk]
+`--bench N`, `--mass M`, `--disk-in KM`, `--disk-out KM`, `--disk-temp K`,
+`--screenshot image.ppm [--width W --height H] [--no-disk]
 [--time T] [--yaw A] [--pitch A] [--distance D]`.
 
 ## Version complète

@@ -32,6 +32,9 @@
 //                [--yaw A] [--pitch A] [--distance D]
 //                   : rend une seule image hors écran puis quitte
 //   --bench N       : rend N images hors écran et affiche le temps moyen
+//   --mass M        : masse du trou noir en masses solaires (3 à 50, 10 par défaut)
+//   --disk-in K / --disk-out K : bords du disque en km
+//   --disk-temp T   : température maximale du disque (K)
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
@@ -239,6 +242,7 @@ void hash33(float x, float y, float z, float out[3])
 // blackhole.frag). Elles ne dépendent que de l'amas et des rayons du disque :
 // les calculer ici (32 amas, une fois par image) évite au GPU un tirage
 // aléatoire, deux racines et une division par amas pour chaque pixel du disque.
+// disk : rayons en rs du trou noir.
 void setClumpUniforms(const Programs& prog, const DiskSettings& disk)
 {
     constexpr int kMaxClumps = 32;
@@ -272,8 +276,16 @@ void traceFrame(const Programs& prog, GLuint vao, GLuint skyTex, const TraceTarg
                 const App& app, float time)
 {
     const OrbitCamera& cam = app.camera;
-    const DiskSettings& disk = app.disk;
-    Vec3 pos = cam.position();
+    // Le shader compte en rayons de Schwarzschild du trou noir : on divise
+    // les longueurs de la scène (caméra, disque) par sa taille, et le temps
+    // aussi (un trou noir plus lourd fait tourner son gaz plus lentement).
+    const float rs = app.holeScale();
+    DiskSettings disk = app.disk;
+    disk.innerRadius /= rs;
+    disk.outerRadius /= rs;
+    time /= rs;
+    Vec3 world = cam.position();
+    Vec3 pos = {world.x / rs, world.y / rs, world.z / rs};
     Vec3 forward = normalize(-pos);
     Vec3 right = normalize(cross(forward, {0.0f, 1.0f, 0.0f}));
     Vec3 up = cross(right, forward);
@@ -302,7 +314,7 @@ void traceFrame(const Programs& prog, GLuint vao, GLuint skyTex, const TraceTarg
     // Décalage vers le bleu reçu par la caméra immobile à la distance r :
     // g = 1 / sqrt(1 - rs / r). Le ciel reçoit ×g⁴ en luminosité et une
     // teinte plus bleue (0,72 ; 1 ; 1,38)^log2(g).
-    const float g = 1.0f / std::sqrt(std::max(1.0f - 1.0f / cam.distance, 0.05f));
+    const float g = 1.0f / std::sqrt(std::max(1.0f - rs / cam.distance, 0.05f));
     const float lg = std::log2(g), g4 = g * g * g * g;
     glUniform1f(prog.obsShift, g);
     glUniform3f(prog.skyShift, g4 * std::pow(0.72f, lg), g4, g4 * std::pow(1.38f, lg));
@@ -565,8 +577,15 @@ int main(int argc, char** argv)
             app.camera.distance = app.camera.targetDistance =
                 std::clamp(float(std::atof(argv[++i])), kMinDistance, kMaxDistance);
         else if (arg == "--shaders" && hasValue) shaderDir = argv[++i];
+        else if (arg == "--mass" && hasValue)
+            app.massSolar = std::clamp(float(std::atof(argv[++i])), kMinMass, kMaxMass);
+        else if (arg == "--disk-in" && hasValue) app.disk.innerRadius = float(std::atof(argv[++i])) / kUnitKm;
+        else if (arg == "--disk-out" && hasValue) app.disk.outerRadius = float(std::atof(argv[++i])) / kUnitKm;
+        else if (arg == "--disk-temp" && hasValue) app.disk.maxTemperature = float(std::atof(argv[++i]));
     }
     findShaderDir(argc > 0 ? argv[0] : nullptr);
+    clampToHole(app);
+    app.camera.distance = std::max(app.camera.distance, app.camera.targetDistance);
     const bool offscreen = !screenshotPath.empty() || benchFrames > 0;
 
     if (!glfwInit()) {
@@ -656,6 +675,7 @@ int main(int argc, char** argv)
         lastFrame = now;
 
         handleHeldKeys(window, app, dt);
+        clampToHole(app);
         app.camera.update(dt, app.dragging);
         if (!app.paused)
             app.simTime += double(dt) * app.simSpeed;

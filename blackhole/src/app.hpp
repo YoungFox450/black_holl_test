@@ -18,8 +18,16 @@ inline Vec3 normalize(Vec3 a)
     return {a.x / l, a.y / l, a.z / l};
 }
 
-constexpr float kMinDistance = 2.5f;   // en rayons de Schwarzschild
-constexpr float kMaxDistance = 55.0f;
+// Unité de la scène : rayon de Schwarzschild d'un trou noir de 10 masses
+// solaires (29,5 km). La caméra et le disque sont mesurés dans cette unité ;
+// le trou noir, lui, grossit avec sa masse (rs = 2,95 km par masse solaire).
+constexpr float kRefMass = 10.0f;       // masses solaires
+constexpr float kUnitKm = 29.532f;      // km par unité de scène
+constexpr float kMinMass = 3.0f;
+constexpr float kMaxMass = 50.0f;
+
+constexpr float kMinDistance = 2.5f;   // en unités de scène
+constexpr float kMaxDistance = 150.0f;
 constexpr float kMaxPitch = 1.5f;      // ~86°, évite le basculement aux pôles
 
 constexpr float kMinScale = 0.25f;
@@ -66,9 +74,9 @@ struct OrbitCamera {
     }
 };
 
-// Disque d'accrétion : valeurs fixes (envoyées au shader comme uniforms).
+// Disque d'accrétion (envoyé au shader comme uniforms).
 struct DiskSettings {
-    float innerRadius = 3.0f;       // en rs ; 3 rs = ISCO, dernière orbite stable
+    float innerRadius = 3.0f;       // en unités de scène ; jamais sous l'ISCO (3 rs)
     float outerRadius = 12.0f;
     float maxTemperature = 4500.0f; // K
     float brightness = 1.6f;
@@ -95,7 +103,26 @@ struct App {
     float exposure = 1.0f;
 
     DiskSettings disk;
+    float massSolar = kRefMass;  // masse du trou noir (masses solaires)
+
+    // Rayon de l'horizon en unités de scène.
+    float holeScale() const { return massSolar / kRefMass; }
 };
+
+// Garde le disque et la caméra hors du trou noir quand sa masse change :
+// le bord intérieur ne descend pas sous la dernière orbite stable (3 rs).
+inline void clampToHole(App& app)
+{
+    const float rs = app.holeScale();
+    DiskSettings& d = app.disk;
+    d.innerRadius = std::max(d.innerRadius, 3.0f * rs);
+    d.outerRadius = std::max(d.outerRadius, d.innerRadius + 0.5f * rs);
+    const float minCam = std::max(kMinDistance, 2.5f * rs);
+    app.camera.targetDistance = std::max(app.camera.targetDistance, minCam);
+    // La caméra elle-même aussi, sinon elle se retrouverait dans l'horizon
+    // le temps que le zoom lissé la rattrape (image toute noire).
+    app.camera.distance = std::max(app.camera.distance, minCam);
+}
 
 // Recentre la caméra (garde l'orbite automatique telle quelle).
 inline void resetCamera(App& app)
