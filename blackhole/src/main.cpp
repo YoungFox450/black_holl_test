@@ -83,9 +83,10 @@ struct Programs {
     GLuint sky = 0, trace = 0, present = 0;
 
     GLint skyFace = -1, skyFaceSize = -1;
-    GLint resolution = -1, time = -1, camPos = -1, camRight = -1, camUp = -1, camForward = -1,
-          fovY = -1, disk = -1, maxSteps = -1, skyTex = -1;
-    GLint diskIn = -1, diskOut = -1, diskTemp = -1, diskBrightness = -1, clumpCount = -1, obsShift = -1;
+    GLint resolution = -1, time = -1, camPos = -1, rayRight = -1, rayUp = -1, camForward = -1,
+          disk = -1, maxSteps = -1, skyTex = -1;
+    GLint diskIn = -1, diskOut = -1, diskTemp = -1, diskBrightness = -1, clumpCount = -1, obsShift = -1,
+          skyShift = -1, clumpA = -1, clumpB = -1;
     GLint image = -1, outputSize = -1, exposure = -1;
 
     void destroy()
@@ -117,10 +118,9 @@ bool buildPrograms(Programs& out)
     p.resolution = t("uResolution");
     p.time = t("uTime");
     p.camPos = t("uCamPos");
-    p.camRight = t("uCamRight");
-    p.camUp = t("uCamUp");
+    p.rayRight = t("uRayRight");
+    p.rayUp = t("uRayUp");
     p.camForward = t("uCamForward");
-    p.fovY = t("uFovY");
     p.disk = t("uDisk");
     p.maxSteps = t("uMaxSteps");
     p.skyTex = t("uSky");
@@ -130,6 +130,9 @@ bool buildPrograms(Programs& out)
     p.diskBrightness = t("uDiskBrightness");
     p.clumpCount = t("uClumpCount");
     p.obsShift = t("uObsShift");
+    p.skyShift = t("uSkyShift");
+    p.clumpA = t("uClumpA");
+    p.clumpB = t("uClumpB");
 
     p.image = glGetUniformLocation(p.present, "uImage");
     p.outputSize = glGetUniformLocation(p.present, "uOutputSize");
@@ -220,6 +223,50 @@ void traceSize(int outW, int outH, float scale, int& w, int& h)
     h = std::max(1, int(std::lround(outH * s)));
 }
 
+// Même tirage pseudo-aléatoire que hash33() dans shaders/noise.glsl.
+void hash33(float x, float y, float z, float out[3])
+{
+    auto fract = [](float v) { return v - std::floor(v); };
+    float p[3] = {fract(x * 0.1031f), fract(y * 0.1030f), fract(z * 0.0973f)};
+    float d = p[0] * (p[1] + 33.33f) + p[1] * (p[0] + 33.33f) + p[2] * (p[2] + 33.33f);
+    for (float& v : p) v += d;
+    out[0] = fract((p[0] + p[1]) * p[2]);
+    out[1] = fract((p[0] + p[0]) * p[1]);
+    out[2] = fract((p[1] + p[0]) * p[0]);
+}
+
+// Constantes des amas de gaz chaud du disque (voir diskClumps() dans
+// blackhole.frag). Elles ne dépendent que de l'amas et des rayons du disque :
+// les calculer ici (32 amas, une fois par image) évite au GPU un tirage
+// aléatoire, deux racines et une division par amas pour chaque pixel du disque.
+void setClumpUniforms(const Programs& prog, const DiskSettings& disk)
+{
+    constexpr int kMaxClumps = 32;
+    constexpr float kClumpLife = 900.0f;   // durée moyenne de la chute jusqu'au bord intérieur
+    const float twoSqrtM = 2.0f * std::sqrt(0.5f);
+    float a[kMaxClumps * 4], b[kMaxClumps * 4];
+    for (int i = 0; i < kMaxClumps; ++i) {
+        float h[3];
+        hash33(float(i) * 1.73f + 0.5f, 3.1f, 9.2f, h);
+        float life = kClumpLife * (0.7f + 0.6f * h[0]);
+        float r0 = std::max(disk.outerRadius - 1.0f - 2.5f * h[2], disk.innerRadius + 0.5f);
+        float vr = (r0 - disk.innerRadius) / life;
+        float k = twoSqrtM / vr;
+        float* A = a + i * 4;
+        float* B = b + i * 4;
+        A[0] = life;
+        A[1] = h[1] * life;
+        A[2] = r0;
+        A[3] = vr;
+        B[0] = h[0] * 6.2831853f - k / std::sqrt(r0);
+        B[1] = k;
+        B[2] = 0.7f + 0.6f * h[1];
+        B[3] = 0.0f;
+    }
+    glUniform4fv(prog.clumpA, kMaxClumps, a);
+    glUniform4fv(prog.clumpB, kMaxClumps, b);
+}
+
 // Passe 2 : ray tracing dans target.
 void traceFrame(const Programs& prog, GLuint vao, GLuint skyTex, const TraceTarget& target,
                 const App& app, float time)
@@ -237,10 +284,13 @@ void traceFrame(const Programs& prog, GLuint vao, GLuint skyTex, const TraceTarg
     glUniform2f(prog.resolution, float(target.width), float(target.height));
     glUniform1f(prog.time, time);
     glUniform3f(prog.camPos, pos.x, pos.y, pos.z);
-    glUniform3f(prog.camRight, right.x, right.y, right.z);
-    glUniform3f(prog.camUp, up.x, up.y, up.z);
+    // Champ de vision et proportions de l'image appliqués ici une fois pour
+    // toutes, plutôt qu'une tangente et une division par pixel dans le shader.
+    const float tanHalf = std::tan(cam.fovY * 0.5f);
+    const float sx = tanHalf * float(target.width) / float(target.height);
+    glUniform3f(prog.rayRight, right.x * sx, right.y * sx, right.z * sx);
+    glUniform3f(prog.rayUp, up.x * tanHalf, up.y * tanHalf, up.z * tanHalf);
     glUniform3f(prog.camForward, forward.x, forward.y, forward.z);
-    glUniform1f(prog.fovY, cam.fovY);
     glUniform1i(prog.disk, app.showDisk ? 1 : 0);
     glUniform1i(prog.maxSteps, app.maxSteps);
     glUniform1f(prog.diskIn, disk.innerRadius);
@@ -248,9 +298,14 @@ void traceFrame(const Programs& prog, GLuint vao, GLuint skyTex, const TraceTarg
     glUniform1f(prog.diskTemp, disk.maxTemperature);
     glUniform1f(prog.diskBrightness, disk.brightness);
     glUniform1i(prog.clumpCount, disk.clumpCount);
+    setClumpUniforms(prog, disk);
     // Décalage vers le bleu reçu par la caméra immobile à la distance r :
-    // 1 / sqrt(1 - rs / r).
-    glUniform1f(prog.obsShift, 1.0f / std::sqrt(std::max(1.0f - 1.0f / cam.distance, 0.05f)));
+    // g = 1 / sqrt(1 - rs / r). Le ciel reçoit ×g⁴ en luminosité et une
+    // teinte plus bleue (0,72 ; 1 ; 1,38)^log2(g).
+    const float g = 1.0f / std::sqrt(std::max(1.0f - 1.0f / cam.distance, 0.05f));
+    const float lg = std::log2(g), g4 = g * g * g * g;
+    glUniform1f(prog.obsShift, g);
+    glUniform3f(prog.skyShift, g4 * std::pow(0.72f, lg), g4, g4 * std::pow(1.38f, lg));
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_CUBE_MAP, skyTex);
     glUniform1i(prog.skyTex, 0);
