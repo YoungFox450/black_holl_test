@@ -58,26 +58,10 @@ add_executable(blackhole
     src/shader.cpp
     src/ui.cpp
     src/ui_kit.cpp
-    src/star.cpp
-    src/activity.cpp
-    src/ui_activity.cpp
-    src/asteroids.cpp
-    src/ui_compact.cpp
-    src/ui_asteroids.cpp
-    src/ui_simulation.cpp
-    src/ui_realism.cpp
-    src/ui_keys.cpp
-    src/corona.cpp
-    src/regions.cpp
-    src/ui_corona.cpp
-    src/binary.cpp
-    src/binary_gfx.cpp
-    src/ui_binary.cpp
 )
 target_link_libraries(blackhole PRIVATE glfw glad imgui)
 
-# Les shaders sont lus depuis les sources : on peut les modifier et
-# appuyer sur R pour les recharger sans recompiler.
+# Les shaders sont lus depuis les sources (copie à côté de l'exe en secours).
 target_compile_definitions(blackhole PRIVATE
     BH_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
     BH_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")

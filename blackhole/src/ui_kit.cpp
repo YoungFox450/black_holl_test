@@ -1,6 +1,5 @@
 // Kit d'interface : thème sombre "espace", polices Inter, widgets maison
-// (curseurs fins, interrupteurs, sélecteurs segmentés, cartes) et registre
-// des sections du panneau. Voir ui_kit.hpp pour l'utilisation.
+// (curseurs fins, interrupteurs, boutons, cartes). Voir ui_kit.hpp.
 
 #include "ui_kit.hpp"
 
@@ -23,18 +22,6 @@ namespace ui {
 namespace {
 
 ImFont* gBold = nullptr;
-
-std::vector<Section>& sectionList()
-{
-    static std::vector<Section> list;   // construit au premier appel
-    return list;
-}
-
-std::vector<Scene>& sceneList()
-{
-    static std::vector<Scene> list;
-    return list;
-}
 
 ImU32 withAlpha(ImU32 c, float a)
 {
@@ -205,25 +192,6 @@ std::string findFont(const char* name)
 }
 
 } // namespace
-
-bool registerSection(Tab tab, int order, const char* title, DrawFn draw, VisibleFn visible)
-{
-    auto& list = sectionList();
-    list.push_back(Section{tab, order, title, std::move(draw), std::move(visible)});
-    std::stable_sort(list.begin(), list.end(), [](const Section& a, const Section& b) {
-        return a.tab != b.tab ? a.tab < b.tab : a.order < b.order;
-    });
-    return true;
-}
-
-bool registerScene(const char* name, VisibleFn isActive, SelectFn select)
-{
-    sceneList().push_back(Scene{name, std::move(isActive), std::move(select)});
-    return true;
-}
-
-const std::vector<Section>& sections() { return sectionList(); }
-const std::vector<Scene>& scenes() { return sceneList(); }
 
 ImFont* boldFont() { return gBold ? gBold : ImGui::GetFont(); }
 
@@ -399,49 +367,6 @@ bool button(const char* label, bool primary)
     return pressed;
 }
 
-bool segmented(const char* id, int* current, const char* const* items, int count)
-{
-    if (count <= 0) return false;
-    ImGui::PushID(id);
-    const float w = ImGui::GetContentRegionAvail().x;
-    const float h = ImGui::GetFrameHeight() + 4.0f;
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(ImGuiCol_FrameBg),
-                      ImGui::GetStyle().FrameRounding + 2.0f);
-
-    bool changed = false;
-    const float itemW = w / float(count);
-    for (int i = 0; i < count; ++i) {
-        const ImVec2 a(p.x + itemW * i, p.y);
-        ImGui::SetCursorScreenPos(a);
-        ImGui::PushID(i);
-        if (ImGui::InvisibleButton("##seg", ImVec2(itemW, h)) && *current != i) {
-            *current = i;
-            changed = true;
-        }
-        const bool hovered = ImGui::IsItemHovered();
-        ImGui::PopID();
-        const bool selected = *current == i;
-        const ImVec2 ia(a.x + 3.0f, a.y + 3.0f), ib(a.x + itemW - 3.0f, a.y + h - 3.0f);
-        if (selected)
-            dl->AddRectFilled(ia, ib, withAlpha(color::accent, 0.95f), ImGui::GetStyle().FrameRounding);
-        else if (hovered)
-            dl->AddRectFilled(ia, ib, ImGui::GetColorU32(ImGuiCol_FrameBgHovered), ImGui::GetStyle().FrameRounding);
-        if (selected) ImGui::PushFont(boldFont());
-        const char* end = labelEnd(items[i]);
-        const ImVec2 ts = ImGui::CalcTextSize(items[i], end);
-        const ImU32 tc = selected ? IM_COL32(24, 16, 8, 255)
-                                  : (hovered ? ImGui::GetColorU32(ImGuiCol_Text) : color::muted);
-        dl->AddText(ImVec2(a.x + (itemW - ts.x) * 0.5f, a.y + (h - ts.y) * 0.5f), tc, items[i], end);
-        if (selected) ImGui::PopFont();
-    }
-    ImGui::SetCursorScreenPos(p);
-    ImGui::Dummy(ImVec2(w, h));
-    ImGui::PopID();
-    return changed;
-}
-
 void value(const char* label, const char* fmt, ...)
 {
     char buf[256];
@@ -480,18 +405,6 @@ void note(const char* text)
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(color::muted));
     ImGui::TextWrapped("%s", text);
     ImGui::PopStyleColor();
-}
-
-ImVec4 blackbodyColor(double temperature)
-{
-    // Même formule que blackbody() des shaders (approximation de Tanner Helland).
-    const double t = std::clamp(temperature, 1000.0, 40000.0) / 100.0;
-    auto c01 = [](double v) { return float(std::clamp(v, 0.0, 1.0)); };
-    const float r = t <= 66.0 ? 1.0f : c01(1.29293618 * std::pow(t - 60.0, -0.1332047592));
-    const float g = t <= 66.0 ? c01(0.39008157 * std::log(t) - 0.63184144)
-                              : c01(1.12989086 * std::pow(t - 60.0, -0.0755148492));
-    const float b = t >= 66.0 ? 1.0f : (t <= 19.0 ? 0.0f : c01(0.54320678 * std::log(t - 10.0) - 1.19625408));
-    return ImVec4(r, g, b, 1.0f);
 }
 
 void beginCard(const char* title)
