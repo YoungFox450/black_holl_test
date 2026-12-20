@@ -49,6 +49,16 @@ Le moteur vise un PC modeste (i5 7e génération, Intel HD 620, OpenGL 3.3) :
    (1,5 rs) est forcément capturé.
 5. **Rien d'inutile** : pas de halo, pas d'image accumulée, pas d'autres
    objets à tester le long de chaque rayon.
+6. **Moins d'opérations lentes par pas** : la « force » de la gravité sur la
+   lumière (1/r⁵) vient d'une seule racine inverse au lieu d'une racine et
+   d'une division, et 1/r est partagé entre le test d'arrêt et Runge-Kutta.
+7. **Ce qui est pareil pour tous les pixels est calculé par le C++** :
+   constantes des amas de gaz chaud (plus de tirage aléatoire par pixel, et
+   les amas trop loin sont écartés tout de suite), champ de vision, teinte
+   bleutée du ciel près du trou noir.
+8. **Fond de ciel 2 à 3 fois plus rapide à calculer** : 8 cellules d'étoiles
+   testées au lieu de 27 (même image), et la lumière diffuse de la galaxie
+   (le bruit fractal) calculée une fois par texel au lieu de quatre.
 
 Mesuré avec le rendu logiciel llvmpipe (sans carte graphique), image
 480×270 affichée en 960×540 : **12 ms par image**, contre 30 ms pour la

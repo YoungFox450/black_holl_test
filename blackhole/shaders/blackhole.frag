@@ -21,10 +21,9 @@ out vec4 FragColor;
 uniform vec2  uResolution;
 uniform float uTime;
 uniform vec3  uCamPos;
-uniform vec3  uCamRight;
-uniform vec3  uCamUp;
 uniform vec3  uCamForward;
-uniform float uFovY;      // champ de vision vertical (radians)
+uniform vec3  uRayRight;  // droite de la caméra × tan(fov / 2) × largeur / hauteur
+uniform vec3  uRayUp;     // haut de la caméra × tan(fov / 2)
 uniform int   uDisk;      // 1 = disque d'accrétion visible
 uniform int   uMaxSteps;  // nombre max de pas d'intégration par rayon
 uniform samplerCube uSky; // fond de galaxie précalculé (voir sky.frag)
@@ -36,6 +35,13 @@ uniform float uDiskTemp;        // température maximale du gaz (K)
 uniform float uDiskBrightness;  // multiplicateur de luminosité
 uniform int   uClumpCount;      // nombre d'amas de gaz chaud (0 à MAX_CLUMPS)
 uniform float uObsShift;        // décalage vers le bleu reçu par la caméra : 1 / sqrt(1 - rs / r_caméra)
+uniform vec3  uSkyShift;        // même décalage pour le ciel : luminosité ×g⁴ et teinte (calculé par le C++)
+// Constantes des amas de gaz chaud, calculées une fois par le C++ (clumpUniforms
+// dans src/main.cpp) au lieu d'être retirées au sort pour chaque pixel :
+//   uClumpA = (durée de vie, décalage de phase, rayon de départ r0, vitesse radiale v_r)
+//   uClumpB = (angle de départ - k / sqrt(r0), k = 2 sqrt(M) / v_r, éclat, inutilisé)
+uniform vec4  uClumpA[32];
+uniform vec4  uClumpB[32];
 
 const float RS         = 1.0;   // rayon de Schwarzschild (horizon)
 const float ESCAPE_R   = 60.0;  // au-delà, le rayon est considéré libre
@@ -72,12 +78,12 @@ vec3 blackbody(float T)
 // -----------------------------------------------------------------------------
 const float M          = 0.5 * RS;
 const int   MAX_CLUMPS = 32;      // amas de gaz chaud qui spiralent vers le trou noir
-const float CLUMP_LIFE = 900.0;   // durée moyenne de la chute jusqu'au bord intérieur
 const float FLOW_CYCLE = 60.0;    // période de renouvellement de la texture
 
 float keplerOmega(float r)
 {
-    return sqrt(M / (r * r * r));
+    float ir = inversesqrt(r);
+    return sqrt(M) * ir * ir * ir;   // sqrt(M / r³) avec une seule racine
 }
 
 // Turbulence transportée par l'écoulement képlérien. Au bout d'un moment le
@@ -104,28 +110,31 @@ float diskTurbulence(float r, float phi, float t)
 // radiale constante v_r. L'angle s'obtient en intégrant Ω exactement :
 //     φ(t) = φ0 + ∫ Ω dt = φ0 + (2 sqrt(M) / v_r) (1/sqrt(r(t)) - 1/sqrt(r0))
 // En tombant, l'amas chauffe : sa température suit T(r) du disque.
+// Tout ce qui ne dépend que de l'amas vient du C++ (uClumpA, uClumpB), et un
+// amas trop loin en rayon (|r - rc| > 1,3 : exp(-8 dr²) < 1e-5, invisible)
+// est écarté avant le calcul de l'angle et de l'exponentielle.
 float diskClumps(float r, float phi, float t)
 {
     float sum = 0.0;
     for (int i = 0; i < MAX_CLUMPS; ++i) {
         if (i >= uClumpCount) break;
-        vec3 h = hash33(vec3(float(i) * 1.73 + 0.5, 3.1, 9.2));
-        float life = CLUMP_LIFE * (0.7 + 0.6 * h.x);
-        float age  = mod(t + h.y * life, life);
-        float r0   = max(uDiskOut - 1.0 - 2.5 * h.z, uDiskIn + 0.5);
-        float vr   = (r0 - uDiskIn) / life;
-        float rc   = r0 - vr * age;
-        float ang  = h.x * 6.2831853 + 2.0 * sqrt(M) / vr * (inversesqrt(rc) - inversesqrt(r0));
+        vec4 A = uClumpA[i];
+        float life = A.x;
+        float age  = mod(t + A.y, life);
+        float rc   = A.z - A.w * age;
+        float dr   = r - rc;
+        if (abs(dr) > 1.3) continue;
+        vec4 B = uClumpB[i];
+        float ang  = B.x + B.y * inversesqrt(rc);
 
         float dPhi = mod(phi - ang + PI, 2.0 * PI) - PI;   // écart angulaire dans [-π, π]
-        float dr   = r - rc;
         float arc  = dPhi * rc;                             // distance le long de l'orbite
         // Forme allongée le long de l'orbite (cisaillement).
         float blob = exp(-dr * dr * 8.0 - arc * arc * 0.35);
 
         float s = age / life;
         float fade = smoothstep(0.0, 0.08, s) * (1.0 - smoothstep(0.92, 1.0, s));   // (bord0 > bord1 : non défini en GLSL)
-        sum += blob * fade * (0.7 + 0.6 * h.y);
+        sum += blob * fade * B.z;
     }
     return sum;
 }
@@ -233,27 +242,34 @@ vec4 plungingGas(float r, float phi, vec3 rayDir, float tEmit)
 //      d²x/dλ² = -(3/2) rs h² x / r^5      avec h = |x × dx/dλ| constant
 //  (h = moment cinétique du photon, conservé car la force est centrale).
 // -----------------------------------------------------------------------------
-vec3 geodesicAccel(vec3 x, float h2)
+//
+//  Optimisation : k = -(3/2) rs h² est calculé une fois par pixel, et 1/r^5
+//  vient d'une seule racine inverse (inversesqrt, une instruction sur le GPU)
+//  au lieu d'une racine puis d'une division. ir = 1/r est passé en argument
+//  quand on le connaît déjà.
+// -----------------------------------------------------------------------------
+vec3 geodesicAccelIr(vec3 x, float k, float ir)
 {
-    float r2 = dot(x, x);
-    float r5 = r2 * r2 * sqrt(r2);
-    return -1.5 * RS * h2 * x / r5;
+    float ir2 = ir * ir;
+    return (k * ir2 * ir2 * ir) * x;
+}
+
+vec3 geodesicAccel(vec3 x, float k)
+{
+    return geodesicAccelIr(x, k, inversesqrt(dot(x, x)));
 }
 
 void main()
 {
     // Rayon primaire : de la caméra à travers le pixel.
+    // (Champ de vision et proportions déjà appliqués aux axes par le C++.)
     vec2 ndc = (gl_FragCoord.xy / uResolution) * 2.0 - 1.0;
-    float aspect = uResolution.x / uResolution.y;
-    float tanHalf = tan(uFovY * 0.5);
-    vec3 dir = normalize(uCamForward
-                       + ndc.x * aspect * tanHalf * uCamRight
-                       + ndc.y * tanHalf * uCamUp);
+    vec3 dir = normalize(uCamForward + ndc.x * uRayRight + ndc.y * uRayUp);
 
     vec3 pos = uCamPos;
     vec3 vel = dir;
     vec3 c = cross(pos, vel);
-    float h2 = dot(c, c);
+    float k = -1.5 * RS * dot(c, c);   // h² : moment cinétique du photon, conservé
 
     vec3  color = vec3(0.0);
     float alpha = 0.0;           // opacité accumulée (disque semi-transparent)
@@ -261,7 +277,8 @@ void main()
     float travel = 0.0;          // chemin parcouru par la lumière (rs) : retard
 
     for (int i = 0; i < uMaxSteps; ++i) {
-        float r = length(pos);
+        float ir = inversesqrt(dot(pos, pos));   // 1/r, resservi par Runge-Kutta
+        float r = 1.0 / ir;
         float radial = dot(pos, vel);   // < 0 : le rayon se rapproche du trou noir
 
         // Sous la sphère de photons et en train de descendre : aucune
@@ -280,13 +297,13 @@ void main()
         travel += dt * length(vel);
 
         // Intégration Runge-Kutta d'ordre 4.
-        vec3 k1v = geodesicAccel(pos, h2);
+        vec3 k1v = geodesicAccelIr(pos, k, ir);
         vec3 k1x = vel;
-        vec3 k2v = geodesicAccel(pos + 0.5 * dt * k1x, h2);
+        vec3 k2v = geodesicAccel(pos + 0.5 * dt * k1x, k);
         vec3 k2x = vel + 0.5 * dt * k1v;
-        vec3 k3v = geodesicAccel(pos + 0.5 * dt * k2x, h2);
+        vec3 k3v = geodesicAccel(pos + 0.5 * dt * k2x, k);
         vec3 k3x = vel + 0.5 * dt * k2v;
-        vec3 k4v = geodesicAccel(pos + dt * k3x, h2);
+        vec3 k4v = geodesicAccel(pos + dt * k3x, k);
         vec3 k4x = vel + dt * k3v;
 
         pos += dt / 6.0 * (k1x + 2.0 * k2x + 2.0 * k3x + k4x);
@@ -310,11 +327,10 @@ void main()
     // de mipmap à partir des pixels voisins, ce qui n'est défini que si tous
     // les pixels exécutent la lecture. Les mipmaps lissent le ciel là où la
     // lentille le comprime énormément (près de l'ombre) : pas de scintillement.
-    vec3 sky = texture(uSky, vel).rgb;
     // Près du trou noir, la caméra reçoit la lumière des étoiles décalée vers
-    // le bleu d'un facteur g = uObsShift (luminosité ×g⁴, teinte approchée).
-    float lg = log2(uObsShift);
-    sky *= pow(uObsShift, 4.0) * pow(vec3(0.72, 1.0, 1.38), vec3(lg));
+    // le bleu d'un facteur g = uObsShift (luminosité ×g⁴, teinte approchée) :
+    // uSkyShift, le même pour tous les pixels, est calculé par le C++.
+    vec3 sky = texture(uSky, vel).rgb * uSkyShift;
 
     if (!captured && alpha < 0.99) {
         // Le rayon s'est échappé : on lit le ciel dans sa direction déviée.
