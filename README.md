@@ -37,8 +37,9 @@ finit, le pixel prend la couleur :
 - Dessus **et** dessous du disque visibles autour de l'ombre.
 - Caméra libre avec inertie, orbite automatique, pause.
 - Résolution réglée automatiquement pour tenir ~30 FPS.
-- **Panneau minimal** (`F1` ou `Tab`) : pause, distance, hauteur, orbite
-  automatique, disque, recentrer, qualité, FPS.
+- **Panneau minimal** (`F1` ou `Tab`) : pause, masse (et donc taille) du
+  trou noir, taille et température du disque, distance, hauteur, orbite
+  automatique, recentrer, qualité, FPS.
 
 ![Panneau de contrôle](blackhole/docs/panneau.jpg)
 
