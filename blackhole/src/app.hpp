@@ -119,6 +119,9 @@ inline void clampToHole(App& app)
     d.outerRadius = std::max(d.outerRadius, d.innerRadius + 0.5f * rs);
     const float minCam = std::max(kMinDistance, 2.5f * rs);
     app.camera.targetDistance = std::max(app.camera.targetDistance, minCam);
+    // La caméra elle-même aussi, sinon elle se retrouverait dans l'horizon
+    // le temps que le zoom lissé la rattrape (image toute noire).
+    app.camera.distance = std::max(app.camera.distance, minCam);
 }
 
 // Recentre la caméra (garde l'orbite automatique telle quelle).
